@@ -2,7 +2,7 @@
 
 This the Repo for my EEP596 Final Project at the moment you can find summaries of the papers that I have read to inspire this project. The plan is to read the following papers:
 
-- [ ] [Denoising Diffusion Probabilistic Models](https://arxiv.org/pdf/2006.11239)
+- [x] [Denoising Diffusion Probabilistic Models](https://arxiv.org/pdf/2006.11239)
 - [ ] [Classifier-Free Diffusion Guidance](https://arxiv.org/pdf/2207.12598)
 - [ ] [High-Resolution Image Synthesis with Latent Diffusion Models](https://arxiv.org/pdf/2112.10752)
 - [ ] [DragDiffusion: Harnessing Diffusion Models for Interactive Point-based Image Editing](https://arxiv.org/pdf/2306.14435)
