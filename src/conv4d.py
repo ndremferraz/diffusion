@@ -75,3 +75,46 @@ class Conv4d(nn.Module):
 
         output = torch.stack(frame_results, dim=2)
         return output
+
+
+def MaxUnpool4d(x: torch.Tensor, kernel_size: tuple[int, int, int, int] = (2, 2, 2, 2)):
+    
+    n, c, t, d, h, w = x.shape
+    kt, kd, kh, kw = kernel_size
+
+    output = x.new_zeros((
+        n,
+        c,
+        t * kt,
+        d * kd,
+        h * kh,
+        w * kw,
+    ))
+
+    output[:, :, ::kt, ::kd, ::kh, ::kw] = x
+
+    return output
+
+
+def MaxPool4d(x: torch.Tensor, kernel_size: tuple[int, int, int, int] = (2,2,2,2)):
+
+    org_shape = x.shape
+
+    if len(org_shape) > 5:
+        new_shape = (-1, *org_shape[-4:])
+        x = x.reshape(*new_shape)
+
+    x = F.max_pool3d(x, kernel_size[1:])
+
+    x = x.reshape((x.shape[0],
+               x.shape[1] // kernel_size[0],
+               kernel_size[0],
+               x.shape[2],
+               x.shape[3],
+               x.shape[4]))
+
+    x, _ = torch.max(x,dim=2)
+
+    return x.reshape((org_shape[0], 
+                      org_shape[1],
+                      *x.shape[1:])) 

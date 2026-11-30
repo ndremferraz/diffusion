@@ -2,6 +2,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 sequence = np.load("sequence.npy")
+print(sequence.shape)
+
 
 for frame in sequence:
 
