@@ -58,46 +58,37 @@ class Encoder(nn.Module):
         super().__init__()
 
         self.conv1 = Conv4d(in_channels=1,
-                            out_channels=32,
+                            out_channels=16,
                             kernel_size=(3,3,3,3),
                             padding=1)
 
-        self.s1 = nn.Sequential( ResNetBlock(dropout=dropout, 
-                                             channels=32,
-                                             groups=32),
-                                 ResNetBlock(dropout=dropout, 
-                                             channels=32,
-                                             groups=32))
+        self.s1 = ResNetBlock(dropout=dropout, 
+                              channels=16,
+                              groups=8)
 
-        self.down1 = Conv4d(in_channels=32, 
+        self.down1 = Conv4d(in_channels=16, 
+                            out_channels=32,
+                            kernel_size=(3,3,3,3),
+                            stride=(2,2,2,2),
+                            padding=1)
+
+        self.s2 = ResNetBlock(dropout=dropout, 
+                              channels=32,
+                              groups=8)
+
+        self.down2 = Conv4d(in_channels=32, 
                             out_channels=64,
                             kernel_size=(3,3,3,3),
                             stride=(2,2,2,2),
                             padding=1)
 
-        self.s2 = nn.Sequential( ResNetBlock(dropout=dropout, 
-                                             channels=64,
-                                             groups=16),
-                                 ResNetBlock(dropout=dropout, 
-                                             channels=64,
-                                             groups=16))
 
-        self.down2 = Conv4d(in_channels=64, 
+        self.s3 = ResNetBlock(dropout=dropout, 
+                              channels=64,
+                              groups=8)
+
+        self.down3 = Conv4d(in_channels=64, 
                             out_channels=128,
-                            kernel_size=(3,3,3,3),
-                            stride=(2,2,2,2),
-                            padding=1)
-
-
-        self.s3 = nn.Sequential( ResNetBlock(dropout=dropout, 
-                                             channels=128,
-                                             groups=8),
-                                 ResNetBlock(dropout=dropout, 
-                                             channels=128,
-                                             groups=8))
-
-        self.down3 = Conv4d(in_channels=128, 
-                            out_channels=256,
                             kernel_size=(3,3,3,3),
                             stride=(1,2,2,2),
                             padding=1)
@@ -116,29 +107,177 @@ class Encoder(nn.Module):
         x = self.down2(x)
 
         x = self.s3(x)
-        x = self.down3(x)
+        z = self.down3(x)
 
-        return x
+        return z
 
 
 class Decoder(nn.Module):
 
-    def __init__():
+    def __init__(self,
+                 dropout):
 
-        super.__init__()
+        super().__init__()
 
-    def forward(self, x):
+        self.up1 = ConvTranspose4d(in_channels=128,
+                                   out_channels=64,
+                                   kernel_size=(1,2,2,2),
+                                   stride=(1,2,2,2))
+
+        self.s1 = ResNetBlock(dropout=dropout, 
+                              channels=64,
+                              groups=8)
+
+        self.up2 = ConvTranspose4d(in_channels=64,
+                                   out_channels=32,
+                                   kernel_size=(2,2,2,2),
+                                   stride=(2,2,2,2))
+
+        self.s2 = ResNetBlock(dropout=dropout, 
+                              channels=32,
+                              groups=8)
+
+        self.up3 = ConvTranspose4d(in_channels=32,
+                                   out_channels=16,
+                                   kernel_size=(2,2,2,2),
+                                   stride=(2,2,2,2))
+
+        self.s3 = ResNetBlock(dropout=dropout, 
+                              channels=16,
+                              groups=8)
+
+        self.conv_out = Conv4d(in_channels=16,
+                               out_channels=1,
+                               kernel_size=(3,3,3,3),
+                               padding=1)
+
+    def forward(self, z):
+
+        x = self.up1(z)
+        x = self.s1(x)
+
+        x = self.up2(x)
+        x = self.s2(x)
+
+        x = self.up3(x)
+        x = self.s3(x)
+
+        x = self.conv_out(x)
+        x = F.sigmoid(x)
 
         return x
 
 
 class Autoencoder(nn.Module):
 
-    def __init_():
+    def __init__(self, dropout):
 
-        super.__init__()
+        super().__init__()
+
+        self.encoder = Encoder(dropout=dropout)
+        self.decoder = Decoder(dropout=dropout)
 
     def forward(self, x):
 
-        return x
-                
+        z = self.encoder(x)
+        x_tilda = self.decoder(z)
+
+        return z, x_tilda
+
+
+class UNet(nn.Module):
+
+    def __init__(self, 
+                 dropout):
+
+        super().__init__()
+
+        self.down_channeling1 = Conv4d(in_channels=128,
+                                       out_channels=256,
+                                       kernel_size=(3,3,3,3),
+                                       padding=1)
+
+        self.block1 = nn.Sequential(ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128))
+        
+        self.down_channeling2 = Conv4d(in_channels=256,
+                                       out_channels=512,
+                                       kernel_size=(3,3,3,3),
+                                       padding=1)
+
+        self.block2 = nn.Sequential(ResNetBlock(dropout=dropout,
+                                                channels=512,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=512,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=512,
+                                                groups=128))
+
+        self.up_channeling1 = Conv4d(in_channels=512,
+                                       out_channels=256,
+                                       kernel_size=(3,3,3,3),
+                                       padding=1)
+
+        self.block3 = nn.Sequential(ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=256,
+                                                groups=128))
+        
+        self.up_channeling2 = Conv4d(in_channels=256,
+                                       out_channels=128,
+                                       kernel_size=(3,3,3,3),
+                                       padding=1)
+
+        self.block4 = nn.Sequential(ResNetBlock(dropout=dropout,
+                                                channels=128,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=128,
+                                                groups=128),
+                                    ResNetBlock(dropout=dropout,
+                                                channels=128,
+                                                groups=128))       
+
+        self.conv_out = Conv4d(in_channels=128,
+                               out_channels=128,
+                               kernel_size=(3,3,3,3),
+                               padding=1)
+
+    def forward(self, x):
+
+        res1 = x
+        x = self.down_channeling1(x)
+        x = F.silu(x)
+        x = self.block1(x)
+        
+        res2 = x
+        x = self.down_channeling2(x)
+        x = F.silu(x)
+        x = self.block2(x)
+
+        x = self.up_channeling1(x)
+        x = F.silu(x)
+        x = self.block3(x) 
+
+        x = self.up_channeling2(x + res2)
+        x = F.silu(x)
+        x = self.block4(x)
+        
+        x = self.conv_out(x + res1)
+        x = F.silu(x)
+
+        return x              
