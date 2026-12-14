@@ -1,7 +1,8 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 
 class Conv4d(nn.Module):
 
@@ -32,6 +33,11 @@ class Conv4d(nn.Module):
             )
             for _ in range(self.kernel_size[0])
         )
+
+        fan_in = self.in_channels * math.prod(self.kernel_size)
+        bound = 1 / math.sqrt(fan_in)
+        for layer in self.layers_conv3d:
+            nn.init.uniform_(layer.weight, -bound, bound)
 
     def forward(self, input):
         
@@ -77,8 +83,73 @@ class Conv4d(nn.Module):
         return output
 
 
+class ConvTranspose4d(nn.Module):
+
+    def __init__(self,
+                 in_channels: int,
+                 out_channels: int,
+                 kernel_size: tuple[int, int, int, int],
+                 stride: tuple[int, int, int, int] = (1, 1, 1, 1)
+                 ):
+
+        super().__init__()
+
+        self.in_channels = in_channels
+        self.out_channels = out_channels
+        self.kernel_size = tuple(kernel_size)
+        self.stride = tuple(stride)
+
+        self.layers_transpose3d = nn.ModuleList(
+            nn.ConvTranspose3d(
+                in_channels=in_channels,
+                out_channels=out_channels,
+                kernel_size=self.kernel_size[1:],
+                stride=self.stride[1:],
+                bias=False,
+            )
+            for _ in range(self.kernel_size[0])
+        )
+
+    def forward(self, input):
+
+        if input.ndim != 6:
+            raise ValueError(
+                "expected input shaped (N, C, L, D, H, W)"
+            )
+
+        if input.shape[1] != self.in_channels:
+            raise ValueError(
+                f"expected {self.in_channels} input channels"
+            )
+
+        b, _, t_i, d_i, h_i, w_i = input.shape
+        t_k, d_k, h_k, w_k = self.kernel_size
+        t_s, d_s, h_s, w_s = self.stride
+
+        output_shape = (
+            (t_i - 1) * t_s + t_k,
+            (d_i - 1) * d_s + d_k,
+            (h_i - 1) * h_s + h_k,
+            (w_i - 1) * w_s + w_k
+        )
+
+        output = input.new_zeros(
+            (b, self.out_channels, *output_shape)
+        )
+
+        for i in range(t_i):
+
+            for j, layer in enumerate(self.layers_transpose3d):
+
+                out3d = layer(input[:, :, i])
+                idx = i * t_s + j
+                output[:, :, idx] += out3d
+
+        return output
+
+
 def MaxUnpool4d(x: torch.Tensor, kernel_size: tuple[int, int, int, int] = (2, 2, 2, 2)):
-    
+
     n, c, t, d, h, w = x.shape
     kt, kd, kh, kw = kernel_size
 
