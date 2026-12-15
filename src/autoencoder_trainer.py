@@ -276,11 +276,12 @@ def cleanup():
 def main():
     local_rank = setup()
 
-    train_np = np.load('../data_generation/scenes.npy')
-    valid_np = np.load('../data_generation/scenes.npy')
+    data = np.load('../data_generation/scenes.npy')
+    train_data = data[:9500]
+    valid_data = data[9500:9750]
 
-    train_dataset = prepare_dataloader(train_np, batch_size=BATCH_SIZE, shuffle=True)
-    valid_dataset = prepare_dataloader(valid_np, batch_size=BATCH_SIZE, shuffle=False)
+    train_dataset = prepare_dataloader(train_data, batch_size=BATCH_SIZE, shuffle=True)
+    valid_dataset = prepare_dataloader(valid_data, batch_size=BATCH_SIZE, shuffle=False)
 
     model = Autoencoder(dropout=DROPOUT)
     trainer = VAE_trainer(train_data=train_dataset,
