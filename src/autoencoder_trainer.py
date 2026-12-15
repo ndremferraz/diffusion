@@ -19,7 +19,7 @@ import numpy as np
 from model import Autoencoder, VAELoss
 
 # AdamW optimizer parameters
-LEARNING_RATE = 5e-3
+LEARNING_RATE = 5e-4
 WEIGHT_DECAY = 1e-1
 BETA1 = 0.9
 BETA2 = 0.95

@@ -39,48 +39,53 @@ class Conv4d(nn.Module):
         for layer in self.layers_conv3d:
             nn.init.uniform_(layer.weight, -bound, bound)
 
-    def forward(self, input):
-        
-        if input.ndim != 6:
-            raise ValueError("expected input shaped (N, C, L, D, H, W)")
-        if input.shape[1] != self.in_channels:
-            raise ValueError(f"expected {self.in_channels} input channels")
+def forward(self, input):
 
+    if input.ndim != 6:
+        raise ValueError("expected input shaped (N, C, L, D, H, W)")
 
-        _, _, t_i, d_i, h_i, w_i = input.shape
-        (t_k, d_k, h_k, w_k) = self.kernel_size
-        (t_s, d_s, h_s, w_s) = self.stride
+    if input.shape[1] != self.in_channels:
+        raise ValueError(f"expected {self.in_channels} input channels")
 
+    b, c, t_i, d_i, h_i, w_i = input.shape
+    t_k, d_k, h_k, w_k = self.kernel_size
+    t_s, d_s, h_s, w_s = self.stride
+    p = self.padding
 
-        output_shape = ( (t_i + 2 * self.padding - t_k) // t_s + 1,
-                                 (d_i + 2 * self.padding - d_k) // d_s + 1,
-                                 (h_i + 2 * self.padding - h_k)  // h_s + 1,
-                                 (w_i + 2 * self.padding - w_k) // w_s + 1)
+    t_o = (t_i + 2 * p - t_k) // t_s + 1
+    d_o = (d_i + 2 * p - d_k) // d_s + 1
+    h_o = (h_i + 2 * p - h_k) // h_s + 1
+    w_o = (w_i + 2 * p - w_k) // w_s + 1
 
-    
-        if any(size <= 0 for size in output_shape):
-            raise ValueError("kernel_size exceeds the padded input size")
+    if any(size <= 0 for size in (t_o, d_o, h_o, w_o)):
+        raise ValueError("kernel_size exceeds the padded input size")
 
-        # This torch functional padding works in a strange way
-        # The arguments more to the left are the respective padding to the last dimensions
-        # This way we add (0,0) padding to -1 dimension, (0,0) to -2 dimension
-        # (0,0) to -3 dimension and (p,p) to -4 dimension
-        padded = F.pad(input, (0, 0, 0, 0, 0, 0, self.padding, self.padding))
-        frame_results = []
+    # Pad only the temporal dimension
+    padded = F.pad(input, (0, 0, 0, 0, 0, 0, p, p))
 
-        for output_frame in range(output_shape[0]):
+    output = None
 
-            start = output_frame * t_s
-            frame = self.layers_conv3d[0](padded[:, :, start])
+    for j, layer in enumerate(self.layers_conv3d):
 
-            for kernel_frame in range(1, t_k):
-                frame = frame + self.layers_conv3d[kernel_frame](
-                    padded[:, :, start + kernel_frame]
-                )
-            frame_results.append(frame)
+        # Gather the corresponding temporal slices
+        x = padded[:, :, j:j + t_o * t_s:t_s]
 
-        output = torch.stack(frame_results, dim=2)
-        return output
+        # Merge temporal and batch dimensions
+        x = x.permute(0, 2, 1, 3, 4, 5)
+        x = x.reshape(b * t_o, c, d_i, h_i, w_i)
+
+        # Apply convolution to all selected slices
+        out3d = layer(x)
+
+        # Accumulate kernel contributions
+        output = out3d if output is None else output + out3d
+
+    # Restore the temporal dimension
+    output = output.reshape(
+        b, t_o, self.out_channels, d_o, h_o, w_o
+    )
+
+    return output.permute(0, 2, 1, 3, 4, 5)
 
 
 class ConvTranspose4d(nn.Module):
@@ -110,42 +115,46 @@ class ConvTranspose4d(nn.Module):
             for _ in range(self.kernel_size[0])
         )
 
-    def forward(self, input):
+def forward(self, input):
 
-        if input.ndim != 6:
-            raise ValueError(
-                "expected input shaped (N, C, L, D, H, W)"
-            )
+    if input.ndim != 6:
+        raise ValueError("expected input shaped (N, C, L, D, H, W)")
 
-        if input.shape[1] != self.in_channels:
-            raise ValueError(
-                f"expected {self.in_channels} input channels"
-            )
+    if input.shape[1] != self.in_channels:
+        raise ValueError(f"expected {self.in_channels} input channels")
 
-        b, _, t_i, d_i, h_i, w_i = input.shape
-        t_k, d_k, h_k, w_k = self.kernel_size
-        t_s, d_s, h_s, w_s = self.stride
+    b, c, t_i, d_i, h_i, w_i = input.shape
+    t_k, d_k, h_k, w_k = self.kernel_size
+    t_s, d_s, h_s, w_s = self.stride
 
-        output_shape = (
-            (t_i - 1) * t_s + t_k,
-            (d_i - 1) * d_s + d_k,
-            (h_i - 1) * h_s + h_k,
-            (w_i - 1) * w_s + w_k
+    t_o = (t_i - 1) * t_s + t_k
+    d_o = (d_i - 1) * d_s + d_k
+    h_o = (h_i - 1) * h_s + h_k
+    w_o = (w_i - 1) * w_s + w_k
+
+    output = input.new_zeros(
+        (b, self.out_channels, t_o, d_o, h_o, w_o)
+    )
+
+    x = input.permute(0, 2, 1, 3, 4, 5)
+    x = x.reshape(b * t_i, c, d_i, h_i, w_i)
+
+    base_indices = torch.arange(t_i, device=input.device) * t_s
+
+    for j, layer in enumerate(self.layers_transpose3d):
+
+        out3d = layer(x)
+
+        out3d = out3d.reshape(
+            b, t_i, self.out_channels, d_o, h_o, w_o
         )
+        out3d = out3d.permute(0, 2, 1, 3, 4, 5)
 
-        output = input.new_zeros(
-            (b, self.out_channels, *output_shape)
-        )
+        indices = base_indices + j
 
-        for i in range(t_i):
+        output.index_add_(2, indices, out3d)
 
-            for j, layer in enumerate(self.layers_transpose3d):
-
-                out3d = layer(input[:, :, i])
-                idx = i * t_s + j
-                output[:, :, idx] += out3d
-
-        return output
+    return output
 
 
 def MaxUnpool4d(x: torch.Tensor, kernel_size: tuple[int, int, int, int] = (2, 2, 2, 2)):
