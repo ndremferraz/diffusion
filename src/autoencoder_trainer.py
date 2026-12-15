@@ -18,7 +18,7 @@ import numpy as np
 from model import Autoencoder, VAELoss
 
 # AdamW optimizer parameters
-LEARNING_RATE = 6e-4
+LEARNING_RATE = 5e-3
 WEIGHT_DECAY = 1e-1
 BETA1 = 0.9
 BETA2 = 0.95
@@ -41,7 +41,7 @@ class VAE_trainer:
                  model: Autoencoder,
                  pt_dtype: torch.dtype,
                  local_rank: int,
-                 epochs: int = 100,
+                 epochs: int = 10,
                  output_dir: str | Path | None = None):
 
         self.local_rank = local_rank
@@ -232,6 +232,9 @@ class VAE_trainer:
             print(f"Training output: {self.output_dir.resolve()}", flush=True)
 
         for epoch in range(self.epochs):
+
+            if self.rank == 0:
+                print(f"Epoch {epoch}/{self.epochs}: {self.best_valid_loss}")
         
             self.train_data.sampler.set_epoch(epoch)
 
@@ -293,7 +296,6 @@ def main():
     trainer.train()
 
     cleanup()
-
 
 if __name__ == "__main__":
     main()
