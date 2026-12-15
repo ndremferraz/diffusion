@@ -107,9 +107,12 @@ class Encoder(nn.Module):
         x = self.down2(x)
 
         x = self.s3(x)
-        z = self.down3(x)
+        x = self.down3(x)
 
-        return z
+        mu, logvar = torch.chunk(x, 2, dim=1)
+        logvar = torch.clamp(logvar, min=-30.0, max=20.0)
+
+        return mu, logvar
 
 
 class Decoder(nn.Module):
@@ -119,7 +122,7 @@ class Decoder(nn.Module):
 
         super().__init__()
 
-        self.up1 = ConvTranspose4d(in_channels=128,
+        self.up1 = ConvTranspose4d(in_channels=64,
                                    out_channels=64,
                                    kernel_size=(1,2,2,2),
                                    stride=(1,2,2,2))
@@ -163,7 +166,6 @@ class Decoder(nn.Module):
         x = self.s3(x)
 
         x = self.conv_out(x)
-        x = F.sigmoid(x)
 
         return x
 
@@ -179,10 +181,56 @@ class Autoencoder(nn.Module):
 
     def forward(self, x):
 
-        z = self.encoder(x)
+        mu, logvar = self.encoder(x)
+
+        std = torch.exp(0.5 * logvar)
+        epsilon = torch.randn_like(std)
+        z = mu + std * epsilon        
+
         x_tilda = self.decoder(z)
 
-        return z, x_tilda
+        return z, x_tilda, mu, logvar
+
+
+class VAELoss(nn.Module):
+
+    def __init__(self,
+                 lambda_rec: float = 1.0,
+                 lambda_kl: float = 1e-4):
+
+        super().__init__()
+
+        self.lambda_rec = lambda_rec
+        self.lambda_kl = lambda_kl
+
+        self.bce = nn.BCEWithLogitsLoss(reduction="mean")
+
+    def reconstruction_loss(self, x, x_tilda):
+
+        return self.bce(x_tilda.float(), x.float())
+
+    def kl_loss(self, mu, logvar):
+
+        mu = mu.float()
+        logvar = logvar.float()
+
+        return -0.5 * torch.mean(
+            1 + logvar - mu.square() - logvar.exp()
+        )
+
+    def forward(self, x, x_tilda, mu, logvar):
+
+        x = x.unsqueeze(dim=1)
+
+        loss_rec = self.reconstruction_loss(x, x_tilda)
+        loss_kl = self.kl_loss(mu, logvar)
+
+        loss = (
+            self.lambda_rec * loss_rec
+            + self.lambda_kl * loss_kl
+        )
+
+        return loss, loss_rec, loss_kl
 
 
 class UNet(nn.Module):
@@ -280,4 +328,5 @@ class UNet(nn.Module):
         x = self.conv_out(x + res1)
         x = F.silu(x)
 
-        return x              
+        return x     
+             
