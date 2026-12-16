@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 data_dir="$script_dir/../data_generation"
-autoencoder_checkpoint="${AUTOENCODER_CHECKPOINT:-$script_dir/runs/vae/20261215_184435_259456/best.pt}"
+autoencoder_checkpoint="${AUTOENCODER_CHECKPOINT:-$script_dir/runs/vae/saved_checkpoint/best.pt}"
 
 if [[ ! -f "$data_dir/scenes.npy" ]]; then
   archive="$data_dir/scences.zip"
