@@ -155,6 +155,9 @@ class VAE_trainer:
 
         model.train()
 
+        if self.rank == 0:
+            print(f"Validation finished: loss={loss_totals[0].item() / n_samples,}")
+
         if n_samples == 0:
             return {
                 "loss": float("inf"),
@@ -182,7 +185,7 @@ class VAE_trainer:
             dtype=torch.float64
         )
 
-        for (x,) in self.train_data:
+        for i, (x,) in enumerate(self.train_data):
 
             optimizer.zero_grad(set_to_none=True)
 
@@ -203,6 +206,9 @@ class VAE_trainer:
             loss_totals[1] += loss_rec.detach() * batch_size
             loss_totals[2] += loss_kl.detach() * batch_size
             loss_totals[3] += batch_size
+
+            if self.rank == 0:
+                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / n_samples,}")
 
         scheduler.step()
 
@@ -236,7 +242,7 @@ class VAE_trainer:
         for epoch in range(self.epochs):
 
             if self.rank == 0:
-                print(f"Epoch {epoch}/{self.epochs}: {self.best_valid_loss}")
+                print(f"Epoch {epoch}/{self.epochs}: best_valid_loss={self.best_valid_loss}")
 
             self.train_data.sampler.set_epoch(epoch)
 
