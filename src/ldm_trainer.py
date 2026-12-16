@@ -353,7 +353,6 @@ def main():
                            lr_step_size=args.lr_step_size)
 
     trainer.train()
-
     cleanup()
 
 

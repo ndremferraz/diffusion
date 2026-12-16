@@ -1,12 +1,17 @@
 from pathlib import Path
 
 import numpy as np
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
 def main():
-    scenes = np.load(Path(__file__).with_name("scenes.npy"))
+    scenes = np.load(Path(__file__).with_name("scenes.npy"))[10:20]
     print(scenes.shape)
+    output_dir = Path(__file__).with_name("plots")
+    output_dir.mkdir(exist_ok=True)
 
     for scene_index, sequence in enumerate(scenes, start=1):
         for frame_index, frame in enumerate(sequence, start=1):
@@ -31,7 +36,10 @@ def main():
             ax.set_zlabel("Z")
             ax.set_box_aspect(grid.shape)
 
-            plt.show()
+            fig.savefig(
+                output_dir / f"sequence_{scene_index:05d}_frame_{frame_index:03d}.png",
+                bbox_inches="tight",
+            )
             plt.close(fig)
 
 
