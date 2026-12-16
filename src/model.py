@@ -240,7 +240,7 @@ class UNet(nn.Module):
 
         super().__init__()
 
-        self.down_channeling1 = Conv4d(in_channels=128,
+        self.down_channeling1 = Conv4d(in_channels=256,
                                        out_channels=256,
                                        kernel_size=(3,3,3,3),
                                        padding=1)
@@ -305,9 +305,13 @@ class UNet(nn.Module):
                                kernel_size=(3,3,3,3),
                                padding=1)
 
-    def forward(self, x):
+    def forward(self, x, t):
+
+        if x.shape != t.shape:
+            raise ValueError("x and t must have the same shape")
 
         res1 = x
+        x = torch.cat((x, t), dim=1)
         x = self.down_channeling1(x)
         x = F.silu(x)
         x = self.block1(x)
@@ -329,4 +333,62 @@ class UNet(nn.Module):
         x = F.silu(x)
 
         return x     
-             
+
+
+class NoiseScheduler(nn.Module):
+
+    def __init__(
+        self,
+        timesteps: int = 1000,
+        beta_start: float = 0.0015,
+        beta_end: float = 0.0195
+    ):
+        super().__init__()
+
+        self.timesteps = timesteps
+
+        betas = torch.linspace(
+            beta_start ** 0.5,
+            beta_end ** 0.5,
+            timesteps,
+            dtype=torch.float64
+        ).square()
+
+        alphas = 1.0 - betas
+        alphas_cumprod = torch.cumprod(alphas, dim=0)
+
+        self.register_buffer("betas", betas.float())
+        self.register_buffer("alphas", alphas.float())
+        self.register_buffer(
+            "alphas_cumprod", alphas_cumprod.float()
+        )
+
+        self.register_buffer(
+            "sqrt_alphas_cumprod",
+            alphas_cumprod.sqrt().float()
+        )
+
+        self.register_buffer(
+            "sqrt_one_minus_alphas_cumprod",
+            (1.0 - alphas_cumprod).sqrt().float()
+        )
+
+    def extract(self, coefficients, t, z):
+        return coefficients[t].reshape(
+            -1, *([1] * (z.ndim - 1))
+        )
+
+    def q_sample(self, z, t, noise=None):
+
+        if noise is None:
+            noise = torch.randn_like(z)
+
+        signal = self.extract(
+            self.sqrt_alphas_cumprod, t, z
+        )
+
+        noise_scale = self.extract(
+            self.sqrt_one_minus_alphas_cumprod, t, z
+        )
+
+        return signal * z + noise_scale * noise 
