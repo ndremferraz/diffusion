@@ -15,7 +15,7 @@ from torch.utils.data.distributed import DistributedSampler
 
 import numpy as np
 
-from model import Autoencoder, VAELoss
+from model import Autoencoder, UNet, NoiseScheduler
 
 # AdamW optimizer parameters
 LEARNING_RATE = 5e-4
@@ -33,12 +33,13 @@ BATCH_SIZE = 16
 EPOCHS = 4
 DATA_TYPE = torch.float32
 
-class VAE_trainer:
+class UNet_trainer:
 
     def __init__(self,
                  train_data: DataLoader,
                  valid_data: DataLoader, 
-                 model: Autoencoder,
+                 model: UNet,
+                 autoencoder: Autoencoder,
                  pt_dtype: torch.dtype,
                  local_rank: int,
                  epochs: int = EPOCHS,
@@ -52,11 +53,15 @@ class VAE_trainer:
         self.dtype = pt_dtype
         self.output_dir = (
             Path(output_dir) if output_dir is not None
-            else Path("runs") / "vae" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            else Path("runs") / "unet" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         )
 
         self.model = model.to(device=self.device,dtype=pt_dtype)
         self.model = DDP(self.model, device_ids=[self.local_rank])
+        
+        self.autoencoder = autoencoder.to(device=self.device)
+        self.autoencoder.requires_grad_(False)
+        self.autoencoder.eval()
 
         self.train_data = train_data
         self.valid_data = valid_data
@@ -67,11 +72,12 @@ class VAE_trainer:
             betas=(BETA1, BETA2),
             weight_decay=WEIGHT_DECAY,
         )
-        self.scheduler = torch.optim.lr_scheduler.StepLR(
+        self.lr_scheduler = torch.optim.lr_scheduler.StepLR(
             self.optimizer,
             step_size=lr_step_size,
             gamma=LR_STEP_GAMMA,
         )
+        self.noise_scheduler = NoiseScheduler().to(self.device)
 
         self.epochs = epochs
         self.best_valid_loss = float("inf")
@@ -85,7 +91,7 @@ class VAE_trainer:
             "epoch": epoch,
             "model_state_dict": self.model.module.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
-            "scheduler_state_dict": self.scheduler.state_dict(),
+            "scheduler_state_dict": self.lr_scheduler.state_dict(),
             "best_valid_loss": self.best_valid_loss,
             "train_losses": train_losses,
             "valid_losses": valid_losses,
@@ -128,51 +134,66 @@ class VAE_trainer:
         )
 
     @torch.no_grad()
-    def _run_valid(self, criterion: VAELoss):
+    def _run_valid(self):
 
         model = self.model
+        noise_scheduler = self.noise_scheduler
         model.eval()
 
-        loss_totals = torch.zeros(4,
+        loss_totals = torch.zeros(2,
                                   device=self.device,
                                   dtype=torch.float64)
 
         for (y,) in self.valid_data:
 
             y = y.to(self.device, dtype=self.dtype, non_blocking=True)
-            _, y_tilda, mu, logvar = model(y)
+            mu, logvar = self.autoencoder.encoder(y)
 
-            loss, loss_rec, loss_kl = criterion(y, y_tilda, mu, logvar)
+            std = torch.exp(0.5 * logvar)
+            epsilon = torch.randn_like(std)
+            z = mu + std * epsilon
+
+            t = torch.randint(0, 
+                              noise_scheduler.timesteps,
+                              (z.shape[0],),
+                              device=z.device)
+
+            noise = torch.randn_like(z)
+            z_t = noise_scheduler.q_sample(z, t, noise)
+
+            t_input = t.to(z_t.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
+            noise_pred = model(z_t, t_input)
+
+            loss = F.mse_loss(noise_pred, noise)
+
             batch_size = y.shape[0]
 
             loss_totals[0] += loss * batch_size
-            loss_totals[1] += loss_rec * batch_size
-            loss_totals[2] += loss_kl * batch_size
-            loss_totals[3] += batch_size
+            loss_totals[1] += batch_size
 
         dist.all_reduce(loss_totals, op=dist.ReduceOp.SUM)
-        n_samples = loss_totals[3].item()
+        n_samples = loss_totals[1].item()
 
         model.train()
 
         if n_samples == 0:
             return {
-                "loss": float("inf"),
-                "loss_rec": float("inf"),
-                "loss_kl": float("inf")
+                "loss": float("inf")
             }
 
+        if self.rank == 0:
+            print(f"Validation finished: loss={loss_totals[0].item() / n_samples}")
+
         return {
-            "loss": loss_totals[0].item() / n_samples,
-            "loss_rec": loss_totals[1].item() / n_samples,
-            "loss_kl": loss_totals[2].item() / n_samples
+            "loss": loss_totals[0].item() / n_samples
         }
 
-    def _run_train(self, criterion: VAELoss):
+    def _run_train(self):
 
         model = self.model
         optimizer = self.optimizer
-        scheduler = self.scheduler
+        lr_scheduler = self.lr_scheduler
+        noise_scheduler = self.noise_scheduler
 
         model.train()
 
@@ -182,17 +203,31 @@ class VAE_trainer:
             dtype=torch.float64
         )
 
-        for (x,) in self.train_data:
+        for i, (x,) in enumerate(self.train_data):
 
             optimizer.zero_grad(set_to_none=True)
 
             x = x.to(self.device, dtype=self.dtype, non_blocking=True)
 
-            _, x_tilda, mu, logvar = model(x)
+            with torch.no_grad():
 
-            loss, loss_rec, loss_kl = criterion(
-                x, x_tilda, mu, logvar
-            )
+                mu, logvar = self.autoencoder.encoder(x)
+                std = torch.exp(0.5 * logvar)
+                epsilon = torch.randn_like(std)
+                z = mu + std * epsilon
+
+            t = torch.randint(0, 
+                                noise_scheduler.timesteps,
+                                (z.shape[0],),
+                                device=z.device)
+
+            noise = torch.randn_like(z)
+            z_t = noise_scheduler.q_sample(z, t, noise)
+
+            t_input = t.to(z_t.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
+            noise_pred = model(z_t, t_input)
+
+            loss = F.mse_loss(noise_pred, noise)
 
             loss.backward()
             optimizer.step()
@@ -200,32 +235,26 @@ class VAE_trainer:
             batch_size = x.shape[0]
 
             loss_totals[0] += loss.detach() * batch_size
-            loss_totals[1] += loss_rec.detach() * batch_size
-            loss_totals[2] += loss_kl.detach() * batch_size
-            loss_totals[3] += batch_size
+            loss_totals[1] += batch_size
 
-        scheduler.step()
+            if self.rank == 0:
+                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / loss_totals[1].item() }")
+
+        lr_scheduler.step()
 
         dist.all_reduce(loss_totals, op=dist.ReduceOp.SUM)
 
-        n_samples = loss_totals[3].item()
+        n_samples = loss_totals[1].item()
 
         if n_samples == 0:
             raise RuntimeError("Empty training dataset")
 
         return {
-            "loss": loss_totals[0].item() / n_samples,
-            "loss_rec": loss_totals[1].item() / n_samples,
-            "loss_kl": loss_totals[2].item() / n_samples
+            "loss": loss_totals[0].item() / n_samples
         }
 
 
     def train(self):
-
-        criterion = VAELoss(
-            lambda_rec=1.0,
-            lambda_kl=1e-4
-        )
 
         self.model.train()
 
@@ -236,13 +265,13 @@ class VAE_trainer:
         for epoch in range(self.epochs):
 
             if self.rank == 0:
-                print(f"Epoch {epoch}/{self.epochs}: {self.best_valid_loss}")
+                print(f"Epoch {epoch}/{self.epochs}: best_valid_loss={self.best_valid_loss}")
 
             self.train_data.sampler.set_epoch(epoch)
 
             learning_rate = self.optimizer.param_groups[0]["lr"]
-            train_loss = self._run_train(criterion)
-            valid_loss = self._run_valid(criterion)
+            train_loss = self._run_train()
+            valid_loss = self._run_valid()
 
             improved = valid_loss["loss"] < self.best_valid_loss
             if improved:
@@ -279,8 +308,14 @@ def cleanup():
     dist.destroy_process_group()
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the autoencoder.",
+    parser = argparse.ArgumentParser(description="Train the latent diffusion UNet.",
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--data_path", "--data-path", type=Path,
+                        default=Path(__file__).resolve().parent.parent / "data_generation" / "scenes.npy",
+                        help="Path to the scenes.npy dataset")
+    parser.add_argument("--autoencoder_checkpoint", "--autoencoder-checkpoint",
+                        type=Path, required=True,
+                        help="Path to a trained autoencoder checkpoint (best.pt)")
     parser.add_argument("--batch_size", "--batch-size", type=int, default=BATCH_SIZE,
                         help="Batch size per process")
     parser.add_argument("--learning_rate", "--learning-rate", type=float, default=LEARNING_RATE,
@@ -295,22 +330,27 @@ def main():
     args = parse_args()
     local_rank = setup()
 
-    data = np.load('../data_generation/scenes.npy')
+    data = np.load(args.data_path)
     train_data = data[:9500]
     valid_data = data[9500:9750]
 
     train_dataset = prepare_dataloader(train_data, batch_size=args.batch_size, shuffle=True)
     valid_dataset = prepare_dataloader(valid_data, batch_size=args.batch_size, shuffle=False)
 
-    model = Autoencoder(dropout=DROPOUT)
-    trainer = VAE_trainer(train_data=train_dataset,
-                          valid_data=valid_dataset,
-                          model=model,
-                          pt_dtype=DATA_TYPE,
-                          local_rank=local_rank,
-                          epochs=args.epochs,
-                          learning_rate=args.learning_rate,
-                          lr_step_size=args.lr_step_size)
+    autoencoder = Autoencoder(dropout=DROPOUT)
+    checkpoint = torch.load(args.autoencoder_checkpoint, map_location="cpu", weights_only=True)
+    autoencoder.load_state_dict(checkpoint["model_state_dict"])
+    
+    unet = UNet(dropout=DROPOUT)
+    trainer = UNet_trainer(train_data=train_dataset,
+                           valid_data=valid_dataset,
+                           model=unet,
+                           autoencoder=autoencoder,
+                           pt_dtype=DATA_TYPE,
+                           local_rank=local_rank,
+                           epochs=args.epochs,
+                           learning_rate=args.learning_rate,
+                           lr_step_size=args.lr_step_size)
 
     trainer.train()
 

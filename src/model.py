@@ -240,7 +240,7 @@ class UNet(nn.Module):
 
         super().__init__()
 
-        self.down_channeling1 = Conv4d(in_channels=256,
+        self.down_channeling1 = Conv4d(in_channels=128,
                                        out_channels=256,
                                        kernel_size=(3,3,3,3),
                                        padding=1)
@@ -286,22 +286,22 @@ class UNet(nn.Module):
                                                 groups=128))
         
         self.up_channeling2 = Conv4d(in_channels=256,
-                                       out_channels=128,
+                                       out_channels=64,
                                        kernel_size=(3,3,3,3),
                                        padding=1)
 
         self.block4 = nn.Sequential(ResNetBlock(dropout=dropout,
-                                                channels=128,
-                                                groups=128),
+                                                channels=64,
+                                                groups=64),
                                     ResNetBlock(dropout=dropout,
-                                                channels=128,
-                                                groups=128),
+                                                channels=64,
+                                                groups=64),
                                     ResNetBlock(dropout=dropout,
-                                                channels=128,
-                                                groups=128))       
+                                                channels=64,
+                                                groups=64))
 
-        self.conv_out = Conv4d(in_channels=128,
-                               out_channels=128,
+        self.conv_out = Conv4d(in_channels=64,
+                               out_channels=64,
                                kernel_size=(3,3,3,3),
                                padding=1)
 
@@ -330,7 +330,6 @@ class UNet(nn.Module):
         x = self.block4(x)
         
         x = self.conv_out(x + res1)
-        x = F.silu(x)
 
         return x     
 
@@ -339,7 +338,7 @@ class NoiseScheduler(nn.Module):
 
     def __init__(
         self,
-        timesteps: int = 1000,
+        timesteps: int = 200,
         beta_start: float = 0.0015,
         beta_end: float = 0.0195
     ):

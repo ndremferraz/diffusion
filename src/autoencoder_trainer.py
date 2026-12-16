@@ -155,15 +155,16 @@ class VAE_trainer:
 
         model.train()
 
-        if self.rank == 0:
-            print(f"Validation finished: loss={loss_totals[0].item() / n_samples,}")
-
         if n_samples == 0:
             return {
                 "loss": float("inf"),
                 "loss_rec": float("inf"),
                 "loss_kl": float("inf")
             }
+
+        if self.rank == 0:
+            print(f"Validation finished: loss={loss_totals[0].item() / n_samples}")
+
 
         return {
             "loss": loss_totals[0].item() / n_samples,
@@ -208,7 +209,7 @@ class VAE_trainer:
             loss_totals[3] += batch_size
 
             if self.rank == 0:
-                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / n_samples,}")
+                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / loss_totals[1].item() }")
 
         scheduler.step()
 
@@ -287,6 +288,9 @@ def cleanup():
 def parse_args():
     parser = argparse.ArgumentParser(description="Train the autoencoder.",
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--data_path", "--data-path", type=Path,
+                        default=Path(__file__).resolve().parent.parent / "data_generation" / "scenes.npy",
+                        help="Path to the scenes.npy dataset")
     parser.add_argument("--batch_size", "--batch-size", type=int, default=BATCH_SIZE,
                         help="Batch size per process")
     parser.add_argument("--learning_rate", "--learning-rate", type=float, default=LEARNING_RATE,
@@ -301,7 +305,7 @@ def main():
     args = parse_args()
     local_rank = setup()
 
-    data = np.load('../data_generation/scenes.npy')
+    data = np.load(args.data_path)
     train_data = data[:9500]
     valid_data = data[9500:9750]
 
