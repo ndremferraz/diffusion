@@ -234,11 +234,12 @@ class UNet_trainer:
 
             batch_size = x.shape[0]
 
-            loss_totals[0] += loss.detach() * batch_size
+            local_loss = loss.detach()
+            loss_totals[0] += local_loss * batch_size
             loss_totals[1] += batch_size
 
             if self.rank == 0:
-                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / loss_totals[1].item() }")
+                print(f"Batch {i}/{len(self.train_data)}: train_loss={local_loss}")
 
         lr_scheduler.step()
 

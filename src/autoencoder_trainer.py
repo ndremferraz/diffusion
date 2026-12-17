@@ -203,13 +203,18 @@ class VAE_trainer:
 
             batch_size = x.shape[0]
 
-            loss_totals[0] += loss.detach() * batch_size
-            loss_totals[1] += loss_rec.detach() * batch_size
-            loss_totals[2] += loss_kl.detach() * batch_size
+            local_loss = loss.detach()
+            local_loss_rec = loss_rec.detach()
+            local_loss_kl = loss_kl.detach()
+
+            loss_totals[0] += local_loss * batch_size
+            loss_totals[1] += local_loss_rec * batch_size
+            loss_totals[2] += local_loss_kl * batch_size
             loss_totals[3] += batch_size
 
             if self.rank == 0:
-                print(f"Batch {i}/{len(self.train_data)}: train_loss={loss_totals[0].item() / loss_totals[1].item() }")
+                print(f"Batch {i}/{len(self.train_data)}: train_loss={local_loss}")
+                print(f" rec_loss={local_loss_rec}, kl_loss={local_loss_kl}")
 
         scheduler.step()
 
