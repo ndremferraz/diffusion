@@ -108,12 +108,41 @@ def vae_inference(model: Autoencoder,
 
     return np.concatenate(reconstructions, axis=0)
 
+
+@torch.no_grad()
+def standard_normal_inference(autoencoder: Autoencoder,
+                              num_samples: int = 250,
+                              latent_shape: tuple[int, int, int, int, int] = (64, 4, 4, 4, 4),
+                              batch_size: int = 4):
+    """Decode standard normal latents into scenes shaped (N, T, D, H, W)."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    if num_samples < 1:
+        raise ValueError("num_samples must be positive")
+
+    model_parameter = next(autoencoder.parameters())
+    autoencoder.eval()
+    samples = []
+
+    for start in range(0, num_samples, batch_size):
+        current_batch_size = min(batch_size, num_samples - start)
+        z = torch.randn(
+            (current_batch_size, *latent_shape),
+            device=model_parameter.device,
+            dtype=model_parameter.dtype,
+        )
+        decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
+        samples.append(decoded.cpu().numpy())
+
+    return np.concatenate(samples, axis=0)
+
+
 @torch.no_grad()
 def ldm_inference(model: UNet,
                   autoencoder: Autoencoder,
                   num_samples: int = 250,
                   latent_shape: tuple[int, int, int, int, int] = (64, 4, 4, 4, 4),
-                  timesteps: int = 200,
+                  timesteps: int = 1000,
                   batch_size: int = 4):
     """Return decoded final scenes and first-batch steps as CPU NumPy arrays.
 
@@ -148,14 +177,16 @@ def ldm_inference(model: UNet,
         for ts in reversed(range(timesteps)):
 
             t = torch.full((current_batch_size,), ts, device=z.device, dtype=torch.long)
-            t_input = t.to(z.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z)
+            t_input = t.to(z.dtype) / noise_scheduler.timesteps
+            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z)
 
             noise_pred = model(z, t_input)
             z = noise_scheduler.p_sample(z, t, noise_pred)
 
             if i == 0:
-                decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
-                vis_samples.append(decoded.cpu().numpy())
+                if ts % 200 == 0:
+                    decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
+                    vis_samples.append(decoded.cpu().numpy())
 
         decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
         reconstructions.append(decoded.cpu().numpy())
@@ -165,13 +196,13 @@ def ldm_inference(model: UNet,
 def visualize(scenes: np.ndarray, name: str):
 
     output_dir = Path(__file__).with_name("plots") / name
-    output_dir.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     scenes = scenes[:10]
 
     for scene_index, sequence in enumerate(scenes, start=1):
         for frame_index, frame in enumerate(sequence, start=1):
-            grid = frame.transpose(2, 1, 0) >= 0.5
+            grid = frame.transpose(2, 1, 0) >= 0.75
 
             fig = plt.figure(figsize=(8, 8))
             ax = fig.add_subplot(111, projection="3d")
@@ -190,11 +221,17 @@ def visualize(scenes: np.ndarray, name: str):
             ax.set_xlabel("X")
             ax.set_ylabel("Y")
             ax.set_zlabel("Z")
-            ax.set_box_aspect(grid.shape)
+            nx, ny, nz = grid.shape
+            ax.set_xlim(0, nx)
+            ax.set_ylim(0, ny)
+            ax.set_zlim(0, nz)
+            ax.set_autoscale_on(False)
+            ax.set_box_aspect((nx, ny, nz))
+            ax.view_init(elev=30, azim=-60)
+            ax.set_proj_type("ortho")
 
             fig.savefig(
                 output_dir / f"sequence_{scene_index:05d}_frame_{frame_index:03d}.png",
-                bbox_inches="tight",
             )
             plt.close(fig)
 
@@ -213,7 +250,7 @@ def visualize_vis_samples(vis_samples: np.ndarray):
 
         for step_index, sequence in enumerate(steps, start=1):
             for frame_index, frame in enumerate(sequence, start=1):
-                grid = frame.transpose(2, 1, 0) >= 0.5
+                grid = frame.transpose(2, 1, 0) >= 0.75
 
                 fig = plt.figure(figsize=(8, 8))
                 ax = fig.add_subplot(111, projection="3d")
@@ -231,11 +268,17 @@ def visualize_vis_samples(vis_samples: np.ndarray):
                 ax.set_xlabel("X")
                 ax.set_ylabel("Y")
                 ax.set_zlabel("Z")
-                ax.set_box_aspect(grid.shape)
+                nx, ny, nz = grid.shape
+                ax.set_xlim(0, nx)
+                ax.set_ylim(0, ny)
+                ax.set_zlim(0, nz)
+                ax.set_autoscale_on(False)
+                ax.set_box_aspect((nx, ny, nz))
+                ax.view_init(elev=30, azim=-60)
+                ax.set_proj_type("ortho")
 
                 fig.savefig(
                     sample_dir / f"step_{step_index:05d}_frame_{frame_index:03d}.png",
-                    bbox_inches="tight",
                 )
                 plt.close(fig)
 
@@ -251,7 +294,7 @@ def main():
                         default=Path(__file__).resolve().parent / "src" / "runs" / "vae" / "saved_checkpoint" / "best.pt",
                         help="Path to a trained autoencoder checkpoint (best.pt)")
     parser.add_argument("--unet_checkpoint", "--unet-checkpoint", type=Path,
-                            default=Path(__file__).resolve().parent / "src" / "runs" / "unet" / "saved_checkpoint" / "best.pt",
+                            default=Path(__file__).resolve().parent / "src" / "runs" / "unet" / "l4x8_runpod" / "best.pt",
                             help="Path to a trained unet checkpoint (best.pt)")
     parser.add_argument("--batch_size", "--batch-size", type=int, default=4,
                         help="Batch size for reconstruction and feature extraction")
@@ -280,6 +323,7 @@ def main():
     unet_ldm.requires_grad_(False)
     unet_ldm.eval()
 
+    visualize(test_data, name="real_data")
 
     rec = vae_inference(autoencoder, test_data, batch_size=args.batch_size)
     real_features = extract_features(autoencoder, test_data, batch_size=args.batch_size)
@@ -289,6 +333,13 @@ def main():
 
     print(f"Autoencoder feature Frechet distance: {fid}")
     visualize(rec, name="autoencoder")
+
+    rec = standard_normal_inference(autoencoder, batch_size=args.batch_size)
+    baseline_features = extract_features(autoencoder, rec, batch_size=args.batch_size)
+    fid = calculate_fid(real_features, baseline_features)
+
+    print(f"Standard normal baseline feature Frechet distance: {fid}")
+    visualize(rec, name="standard_normal_baseline")
 
     rec, vis_samples = ldm_inference(unet_ldm, autoencoder, batch_size=args.batch_size)
     generated_features = extract_features(autoencoder, rec, batch_size=args.batch_size)

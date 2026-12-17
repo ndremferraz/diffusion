@@ -26,7 +26,7 @@ DROPOUT = 0.1
 
 # Learning rate decay settings
 LR_STEP_DIVISOR = 5
-LR_STEP_GAMMA = 0.5
+LR_STEP_GAMMA = 0.5 ** (1 / 10)
 LR_STEP_SIZE = 2
 
 BATCH_SIZE = 16
@@ -161,7 +161,8 @@ class UNet_trainer:
             noise = torch.randn_like(z)
             z_t = noise_scheduler.q_sample(z, t, noise)
 
-            t_input = t.to(z_t.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
+            t_input = t.to(z_t.dtype) / noise_scheduler.timesteps
+            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
             noise_pred = model(z_t, t_input)
 
             loss = F.mse_loss(noise_pred, noise)
@@ -224,7 +225,8 @@ class UNet_trainer:
             noise = torch.randn_like(z)
             z_t = noise_scheduler.q_sample(z, t, noise)
 
-            t_input = t.to(z_t.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
+            t_input = t.to(z_t.dtype) / noise_scheduler.timesteps
+            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
             noise_pred = model(z_t, t_input)
 
             loss = F.mse_loss(noise_pred, noise)

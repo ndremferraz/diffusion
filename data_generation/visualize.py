@@ -34,11 +34,17 @@ def main():
             ax.set_xlabel("X")
             ax.set_ylabel("Y")
             ax.set_zlabel("Z")
-            ax.set_box_aspect(grid.shape)
+            nx, ny, nz = grid.shape
+            ax.set_xlim(0, nx)
+            ax.set_ylim(0, ny)
+            ax.set_zlim(0, nz)
+            ax.set_autoscale_on(False)
+            ax.set_box_aspect((nx, ny, nz))
+            ax.view_init(elev=30, azim=-60)
+            ax.set_proj_type("ortho")
 
             fig.savefig(
                 output_dir / f"sequence_{scene_index:05d}_frame_{frame_index:03d}.png",
-                bbox_inches="tight",
             )
             plt.close(fig)
 
