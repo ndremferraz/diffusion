@@ -202,7 +202,7 @@ def visualize(scenes: np.ndarray, name: str):
 
     for scene_index, sequence in enumerate(scenes, start=1):
         for frame_index, frame in enumerate(sequence, start=1):
-            grid = frame.transpose(2, 1, 0) >= 0.75
+            grid = frame.transpose(2, 1, 0) >= 0.5
 
             fig = plt.figure(figsize=(8, 8))
             ax = fig.add_subplot(111, projection="3d")
@@ -250,7 +250,7 @@ def visualize_vis_samples(vis_samples: np.ndarray):
 
         for step_index, sequence in enumerate(steps, start=1):
             for frame_index, frame in enumerate(sequence, start=1):
-                grid = frame.transpose(2, 1, 0) >= 0.75
+                grid = frame.transpose(2, 1, 0) >= 0.5
 
                 fig = plt.figure(figsize=(8, 8))
                 ax = fig.add_subplot(111, projection="3d")
@@ -294,7 +294,7 @@ def main():
                         default=Path(__file__).resolve().parent / "src" / "runs" / "vae" / "saved_checkpoint" / "best.pt",
                         help="Path to a trained autoencoder checkpoint (best.pt)")
     parser.add_argument("--unet_checkpoint", "--unet-checkpoint", type=Path,
-                            default=Path(__file__).resolve().parent / "src" / "runs" / "unet" / "l4x8_runpod" / "best.pt",
+                            default=Path(__file__).resolve().parent / "src" / "runs" / "unet" / "h100x2_2" / "best.pt",
                             help="Path to a trained unet checkpoint (best.pt)")
     parser.add_argument("--batch_size", "--batch-size", type=int, default=4,
                         help="Batch size for reconstruction and feature extraction")
