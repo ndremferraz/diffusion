@@ -285,7 +285,7 @@ class TimeResNetBlock(ResNetBlock):
 class UNet(nn.Module):
     """Predict noise from a latent and normalized timesteps shaped (batch,)."""
 
-    def __init__(self, dropout, time_embedding_dim=256, hidden_channels=(320, 672)):
+    def __init__(self, dropout, time_embedding_dim=256, hidden_channels=(512, 960)):
         super().__init__()
         width1, width2 = hidden_channels
         if width1 < 2 or width1 % 2 or width2 < 4 or width2 % 4:
