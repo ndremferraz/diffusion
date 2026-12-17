@@ -14,10 +14,10 @@ if [[ ! -f "$data_dir/scenes.npy" ]]; then
 fi
 
 cd "$script_dir"
-exec torchrun --standalone --nproc_per_node=8 ldm_trainer.py \
+exec torchrun --standalone --nproc_per_node="${NPROC_PER_NODE:-gpu}" ldm_trainer.py \
   --data_path "$data_dir/scenes.npy" \
   --autoencoder_checkpoint "$autoencoder_checkpoint" \
-  --batch_size 16 \
+  --batch_size "${BATCH_SIZE:-16}" \
   --learning_rate 0.0005 \
   --epochs 40 \
   --lr_step_size 10

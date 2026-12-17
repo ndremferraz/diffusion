@@ -285,8 +285,11 @@ class TimeResNetBlock(ResNetBlock):
 class UNet(nn.Module):
     """Predict noise from a latent and normalized timesteps shaped (batch,)."""
 
-    def __init__(self, dropout, time_embedding_dim=256):
+    def __init__(self, dropout, time_embedding_dim=256, hidden_channels=(320, 672)):
         super().__init__()
+        width1, width2 = hidden_channels
+        if width1 < 2 or width1 % 2 or width2 < 4 or width2 % 4:
+            raise ValueError("Hidden widths must be positive multiples of 2 and 4")
         self.time_embedding = TimestepEmbedding(hidden_dim=time_embedding_dim)
 
         def make_blocks(channels, groups):
@@ -296,16 +299,16 @@ class UNet(nn.Module):
             ])
 
         # Timestep channels are replaced by conditioning inside each block.
-        self.down_channeling1 = Conv4d(64, 256, (3, 3, 3, 3), padding=1)
-        self.block1 = make_blocks(256, 128)
+        self.down_channeling1 = Conv4d(64, width1, (3, 3, 3, 3), padding=1)
+        self.block1 = make_blocks(width1, width1 // 2)
 
-        self.down_channeling2 = Conv4d(256, 512, (3, 3, 3, 3), padding=1)
-        self.block2 = make_blocks(512, 128)
+        self.down_channeling2 = Conv4d(width1, width2, (3, 3, 3, 3), padding=1)
+        self.block2 = make_blocks(width2, width2 // 4)
 
-        self.up_channeling1 = Conv4d(512, 256, (3, 3, 3, 3), padding=1)
-        self.block3 = make_blocks(256, 128)
+        self.up_channeling1 = Conv4d(width2, width1, (3, 3, 3, 3), padding=1)
+        self.block3 = make_blocks(width1, width1 // 2)
 
-        self.up_channeling2 = Conv4d(256, 64, (3, 3, 3, 3), padding=1)
+        self.up_channeling2 = Conv4d(width1, 64, (3, 3, 3, 3), padding=1)
         self.block4 = make_blocks(64, 64)
         self.conv_out = Conv4d(64, 64, (3, 3, 3, 3), padding=1)
 
