@@ -1,3 +1,4 @@
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -233,105 +234,108 @@ class VAELoss(nn.Module):
         return loss, loss_rec, loss_kl
 
 
-class UNet(nn.Module):
+class TimestepEmbedding(nn.Module):
+    """Embed normalized diffusion timesteps shaped (batch,)."""
 
-    def __init__(self, 
-                 dropout):
-
+    def __init__(self, embedding_dim=64, hidden_dim=256):
         super().__init__()
+        if embedding_dim < 2 or embedding_dim % 2:
+            raise ValueError("embedding_dim must be a positive even integer")
 
-        self.down_channeling1 = Conv4d(in_channels=128,
-                                       out_channels=256,
-                                       kernel_size=(3,3,3,3),
-                                       padding=1)
+        half_dim = embedding_dim // 2
+        # Spread normalized time over sinusoidal frequencies; features stay bounded.
+        frequencies = 1000 * torch.exp(
+            -math.log(10000) * torch.arange(half_dim).float() / half_dim
+        )
+        self.register_buffer("frequencies", frequencies, persistent=False)
+        self.mlp = nn.Sequential(
+            nn.Linear(embedding_dim, hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
 
-        self.block1 = nn.Sequential(ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128))
-        
-        self.down_channeling2 = Conv4d(in_channels=256,
-                                       out_channels=512,
-                                       kernel_size=(3,3,3,3),
-                                       padding=1)
+    def forward(self, t):
+        angles = t.to(self.frequencies.dtype)[:, None] * self.frequencies[None, :]
+        features = torch.cat((angles.sin(), angles.cos()), dim=-1)
+        return self.mlp(features)
 
-        self.block2 = nn.Sequential(ResNetBlock(dropout=dropout,
-                                                channels=512,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=512,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=512,
-                                                groups=128))
 
-        self.up_channeling1 = Conv4d(in_channels=512,
-                                       out_channels=256,
-                                       kernel_size=(3,3,3,3),
-                                       padding=1)
+class TimeResNetBlock(ResNetBlock):
+    """A residual block whose normalized features depend on diffusion time."""
 
-        self.block3 = nn.Sequential(ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=256,
-                                                groups=128))
-        
-        self.up_channeling2 = Conv4d(in_channels=256,
-                                       out_channels=64,
-                                       kernel_size=(3,3,3,3),
-                                       padding=1)
+    def __init__(self, dropout, channels, groups, time_embedding_dim):
+        super().__init__(dropout, channels, groups)
+        self.time_projection = nn.Sequential(
+            nn.SiLU(),
+            nn.Linear(time_embedding_dim, 2 * channels),
+        )
 
-        self.block4 = nn.Sequential(ResNetBlock(dropout=dropout,
-                                                channels=64,
-                                                groups=64),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=64,
-                                                groups=64),
-                                    ResNetBlock(dropout=dropout,
-                                                channels=64,
-                                                groups=64))
+    def forward(self, x, time_embedding):
+        h = self.conv1(F.silu(self.norm1(x)))
 
-        self.conv_out = Conv4d(in_channels=64,
-                               out_channels=64,
-                               kernel_size=(3,3,3,3),
-                               padding=1)
+        scale, shift = self.time_projection(time_embedding).chunk(2, dim=1)
+        scale = scale[:, :, None, None, None, None]
+        shift = shift[:, :, None, None, None, None]
+        h = self.norm2(h) * (1 + scale) + shift
+
+        h = self.conv2(self.dropout(F.silu(h)))
+        return x + h
+
+
+class UNet(nn.Module):
+    """Predict noise from a latent and normalized timesteps shaped (batch,)."""
+
+    def __init__(self, dropout, time_embedding_dim=256):
+        super().__init__()
+        self.time_embedding = TimestepEmbedding(hidden_dim=time_embedding_dim)
+
+        def make_blocks(channels, groups):
+            return nn.ModuleList([
+                TimeResNetBlock(dropout, channels, groups, time_embedding_dim)
+                for _ in range(3)
+            ])
+
+        # Timestep channels are replaced by conditioning inside each block.
+        self.down_channeling1 = Conv4d(64, 256, (3, 3, 3, 3), padding=1)
+        self.block1 = make_blocks(256, 128)
+
+        self.down_channeling2 = Conv4d(256, 512, (3, 3, 3, 3), padding=1)
+        self.block2 = make_blocks(512, 128)
+
+        self.up_channeling1 = Conv4d(512, 256, (3, 3, 3, 3), padding=1)
+        self.block3 = make_blocks(256, 128)
+
+        self.up_channeling2 = Conv4d(256, 64, (3, 3, 3, 3), padding=1)
+        self.block4 = make_blocks(64, 64)
+        self.conv_out = Conv4d(64, 64, (3, 3, 3, 3), padding=1)
 
     def forward(self, x, t):
+        if x.ndim != 6 or x.shape[1] != 64:
+            raise ValueError("Expected x shaped (N, 64, T, D, H, W)")
+        if t.shape != (x.shape[0],):
+            raise ValueError("Expected one normalized timestep per batch item")
 
-        if x.shape != t.shape:
-            raise ValueError("x and t must have the same shape")
+        time_embedding = self.time_embedding(t.to(device=x.device))
 
         res1 = x
-        x = torch.cat((x, t), dim=1)
-        x = self.down_channeling1(x)
-        x = F.silu(x)
-        x = self.block1(x)
-        
+        x = F.silu(self.down_channeling1(x))
+        for block in self.block1:
+            x = block(x, time_embedding)
+
         res2 = x
-        x = self.down_channeling2(x)
-        x = F.silu(x)
-        x = self.block2(x)
+        x = F.silu(self.down_channeling2(x))
+        for block in self.block2:
+            x = block(x, time_embedding)
 
-        x = self.up_channeling1(x)
-        x = F.silu(x)
-        x = self.block3(x) 
+        x = F.silu(self.up_channeling1(x))
+        for block in self.block3:
+            x = block(x, time_embedding)
 
-        x = self.up_channeling2(x + res2)
-        x = F.silu(x)
-        x = self.block4(x)
-        
-        x = self.conv_out(x + res1)
+        x = F.silu(self.up_channeling2(x + res2))
+        for block in self.block4:
+            x = block(x, time_embedding)
 
-        return x     
+        return self.conv_out(x + res1)
 
 
 class NoiseScheduler(nn.Module):

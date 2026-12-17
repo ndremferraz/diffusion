@@ -149,6 +149,7 @@ def ldm_inference(model: UNet,
     Final scenes have shape (N, T, D, H, W). Intermediate scenes have
     shape (steps, first_batch_size, T, D, H, W), in reverse sampling order.
     The number of steps must match the schedule used by ldm_trainer.py.
+    The model receives one normalized diffusion timestep per sample.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
@@ -178,7 +179,6 @@ def ldm_inference(model: UNet,
 
             t = torch.full((current_batch_size,), ts, device=z.device, dtype=torch.long)
             t_input = t.to(z.dtype) / noise_scheduler.timesteps
-            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z)
 
             noise_pred = model(z, t_input)
             z = noise_scheduler.p_sample(z, t, noise_pred)

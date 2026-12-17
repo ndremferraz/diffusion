@@ -162,7 +162,6 @@ class UNet_trainer:
             z_t = noise_scheduler.q_sample(z, t, noise)
 
             t_input = t.to(z_t.dtype) / noise_scheduler.timesteps
-            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
             noise_pred = model(z_t, t_input)
 
             loss = F.mse_loss(noise_pred, noise)
@@ -226,7 +225,6 @@ class UNet_trainer:
             z_t = noise_scheduler.q_sample(z, t, noise)
 
             t_input = t.to(z_t.dtype) / noise_scheduler.timesteps
-            t_input = t_input.view(-1, 1, 1, 1, 1, 1).expand_as(z_t)
             noise_pred = model(z_t, t_input)
 
             loss = F.mse_loss(noise_pred, noise)
