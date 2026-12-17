@@ -15,7 +15,7 @@ from torch.utils.data import TensorDataset, DataLoader
 
 # model.py imports conv4d from the src directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from model import Autoencoder
+from model import Autoencoder, UNet, NoiseScheduler
 
 def matrix_sqrt(A):
     """Matrix square root of a symmetric PSD matrix."""
@@ -108,10 +108,63 @@ def vae_inference(model: Autoencoder,
 
     return np.concatenate(reconstructions, axis=0)
 
+@torch.no_grad()
+def ldm_inference(model: UNet,
+                  autoencoder: Autoencoder,
+                  num_samples: int = 250,
+                  latent_shape: tuple[int, int, int, int, int] = (64, 4, 4, 4, 4),
+                  timesteps: int = 200,
+                  batch_size: int = 4):
+    """Return decoded final scenes and first-batch steps as CPU NumPy arrays.
 
-def visualize(scenes: np.ndarray):
+    Final scenes have shape (N, T, D, H, W). Intermediate scenes have
+    shape (steps, first_batch_size, T, D, H, W), in reverse sampling order.
+    The number of steps must match the schedule used by ldm_trainer.py.
+    """
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    if num_samples < 1 or timesteps < 1:
+        raise ValueError("num_samples and timesteps must be positive")
 
-    output_dir = Path(__file__).with_name("plots")
+    model_parameter = next(model.parameters())
+    noise_scheduler = NoiseScheduler().to(device=model_parameter.device,
+                                          dtype=model_parameter.dtype)
+    if timesteps != noise_scheduler.timesteps:
+        raise ValueError(
+            f"timesteps must match the training schedule ({noise_scheduler.timesteps})"
+        )
+    model.eval()
+    autoencoder.eval()
+    reconstructions = []
+    vis_samples = []
+
+    for i in range(0, num_samples, batch_size):
+
+        current_batch_size = min(batch_size, num_samples - i)
+        z = torch.randn((current_batch_size, *latent_shape),
+                         device=model_parameter.device,
+                         dtype=model_parameter.dtype)
+
+        for ts in reversed(range(timesteps)):
+
+            t = torch.full((current_batch_size,), ts, device=z.device, dtype=torch.long)
+            t_input = t.to(z.dtype).view(-1, 1, 1, 1, 1, 1).expand_as(z)
+
+            noise_pred = model(z, t_input)
+            z = noise_scheduler.p_sample(z, t, noise_pred)
+
+            if i == 0:
+                decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
+                vis_samples.append(decoded.cpu().numpy())
+
+        decoded = torch.sigmoid(autoencoder.decoder(z)).squeeze(1)
+        reconstructions.append(decoded.cpu().numpy())
+
+    return np.concatenate(reconstructions, axis=0), np.stack(vis_samples, axis=0)
+
+def visualize(scenes: np.ndarray, name: str):
+
+    output_dir = Path(__file__).with_name("plots") / name
     output_dir.mkdir(exist_ok=True)
 
     scenes = scenes[:10]
@@ -146,6 +199,47 @@ def visualize(scenes: np.ndarray):
             plt.close(fig)
 
 
+def visualize_vis_samples(vis_samples: np.ndarray):
+    """Save denoising steps together for each sample from the first batch."""
+    if vis_samples.ndim != 6 or any(size == 0 for size in vis_samples.shape):
+        raise ValueError("Expected nonempty samples shaped (steps, N, T, D, H, W)")
+
+    samples = vis_samples.swapaxes(0, 1)
+    output_dir = Path(__file__).with_name("plots") / "denoising"
+
+    for sample_index, steps in enumerate(samples[:10], start=1):
+        sample_dir = output_dir / f"sample_{sample_index:05d}"
+        sample_dir.mkdir(parents=True, exist_ok=True)
+
+        for step_index, sequence in enumerate(steps, start=1):
+            for frame_index, frame in enumerate(sequence, start=1):
+                grid = frame.transpose(2, 1, 0) >= 0.5
+
+                fig = plt.figure(figsize=(8, 8))
+                ax = fig.add_subplot(111, projection="3d")
+                ax.voxels(
+                    grid,
+                    facecolors="steelblue",
+                    edgecolor="black",
+                    linewidth=0.3,
+                )
+                ax.set_title(
+                    f"Sample {sample_index}/{len(samples[:10])} — "
+                    f"Denoising step {step_index}/{len(steps)} — "
+                    f"Frame {frame_index}/{len(sequence)}"
+                )
+                ax.set_xlabel("X")
+                ax.set_ylabel("Y")
+                ax.set_zlabel("Z")
+                ax.set_box_aspect(grid.shape)
+
+                fig.savefig(
+                    sample_dir / f"step_{step_index:05d}_frame_{frame_index:03d}.png",
+                    bbox_inches="tight",
+                )
+                plt.close(fig)
+
+
 def main():
 
     parser = argparse.ArgumentParser(description="Train the latent diffusion UNet.",
@@ -154,13 +248,14 @@ def main():
                         default=Path(__file__).resolve().parent / "data_generation" / "scenes.npy",
                         help="Path to the scenes.npy dataset")
     parser.add_argument("--autoencoder_checkpoint", "--autoencoder-checkpoint", type=Path, 
-                        default=Path(__file__).resolve().parent / "src" / "runs" / "vae" / "20261215_184435_259456" / "best.pt",
+                        default=Path(__file__).resolve().parent / "src" / "runs" / "vae" / "saved_checkpoint" / "best.pt",
                         help="Path to a trained autoencoder checkpoint (best.pt)")
+    parser.add_argument("--unet_checkpoint", "--unet-checkpoint", type=Path,
+                            default=Path(__file__).resolve().parent / "src" / "runs" / "unet" / "saved_checkpoint" / "best.pt",
+                            help="Path to a trained unet checkpoint (best.pt)")
     parser.add_argument("--batch_size", "--batch-size", type=int, default=4,
                         help="Batch size for reconstruction and feature extraction")
     args = parser.parse_args()
-    if args.batch_size < 1:
-        parser.error("--batch_size must be positive")
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -176,13 +271,33 @@ def main():
     autoencoder.requires_grad_(False)
     autoencoder.eval()
 
+    unet_ldm = UNet(dropout=0.1)
+    checkpoint = torch.load(args.unet_checkpoint, map_location="cpu", weights_only=True)
+
+    unet_ldm.load_state_dict(checkpoint["model_state_dict"])
+    unet_ldm.to(device)
+
+    unet_ldm.requires_grad_(False)
+    unet_ldm.eval()
+
+
     rec = vae_inference(autoencoder, test_data, batch_size=args.batch_size)
     real_features = extract_features(autoencoder, test_data, batch_size=args.batch_size)
     reconstructed_features = extract_features(autoencoder, rec, batch_size=args.batch_size)
     fid = calculate_fid(real_features, reconstructed_features)
 
+
     print(f"Autoencoder feature Frechet distance: {fid}")
-    visualize(rec)
+    visualize(rec, name="autoencoder")
+
+    rec, vis_samples = ldm_inference(unet_ldm, autoencoder, batch_size=args.batch_size)
+    generated_features = extract_features(autoencoder, rec, batch_size=args.batch_size)
+    fid = calculate_fid(real_features, generated_features)
+
+
+    print(f"UNet Ldm feature Frechet distance: {fid}")
+    visualize(rec, name="unet_ldm")
+    visualize_vis_samples(vis_samples)
 
 if __name__ == "__main__":
     main()

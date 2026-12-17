@@ -338,7 +338,7 @@ class NoiseScheduler(nn.Module):
 
     def __init__(
         self,
-        timesteps: int = 200,
+        timesteps: int = 1000,
         beta_start: float = 0.0015,
         beta_end: float = 0.0195
     ):
@@ -355,9 +355,12 @@ class NoiseScheduler(nn.Module):
 
         alphas = 1.0 - betas
         alphas_cumprod = torch.cumprod(alphas, dim=0)
+        alphas_cumprod_prev = torch.cat((torch.ones_like(alphas_cumprod[:1]), alphas_cumprod[:-1]))
+        posterior_variance = betas * (1.0 - alphas_cumprod_prev) / (1.0 - alphas_cumprod)
 
         self.register_buffer("betas", betas.float())
         self.register_buffer("alphas", alphas.float())
+        self.register_buffer("posterior_variance", posterior_variance.float())
         self.register_buffer(
             "alphas_cumprod", alphas_cumprod.float()
         )
@@ -390,4 +393,19 @@ class NoiseScheduler(nn.Module):
             self.sqrt_one_minus_alphas_cumprod, t, z
         )
 
-        return signal * z + noise_scale * noise 
+        return signal * z + noise_scale * noise
+
+    @torch.no_grad()
+    def p_sample(self, z, t, noise_pred, noise=None):
+        """Sample one reverse DDPM step using the predicted forward noise."""
+        beta = self.extract(self.betas, t, z)
+        alpha = self.extract(self.alphas, t, z)
+        noise_scale = self.extract(self.sqrt_one_minus_alphas_cumprod, t, z)
+        mean = (z - beta * noise_pred / noise_scale) / alpha.sqrt()
+
+        if noise is None:
+            noise = torch.randn_like(z)
+
+        # The posterior variance is zero at t=0, so the last step adds no noise.
+        variance = self.extract(self.posterior_variance, t, z)
+        return mean + variance.sqrt() * noise
